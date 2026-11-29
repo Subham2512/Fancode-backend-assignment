@@ -1,0 +1,61 @@
+name: live-match-aggregator
+
+# Every service runs the same image. Only "app" builds it.
+x-shared: &shared
+  image: live-match-aggregator
+  # A small init process passes stop signals on to node
+  init: true
+
+services:
+  app:
+    <<: *shared
+    build: .
+    environment:
+      PROVIDER_B_URL: http://poll-mock:4000
+    ports:
+      - '127.0.0.1:3000:3000' # reachable from this computer only
+    volumes:
+      - app-data:/data # keeps the database when the container is replaced
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        # Quoted, because YAML would read " : " as a key and a value
+        - "fetch('http://127.0.0.1:3000/matches').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s # each check adds request lines to the app log
+      timeout: 3s
+      retries: 6
+    depends_on:
+      - poll-mock
+
+  poll-mock:
+    <<: *shared
+    pull_policy: never # built by "app", never downloaded
+    command: ['node', '--import', 'tsx', 'mocks/poll/run.ts']
+    environment:
+      MOCK_HOST: 0.0.0.0
+    ports:
+      - '127.0.0.1:4000:4000'
+
+  # Runs only when asked: docker compose run --rm push-mock
+  push-mock:
+    <<: *shared
+    pull_policy: never
+    profiles: [tools]
+    command: ['node', '--import', 'tsx', 'mocks/push/run.ts']
+    environment:
+      WEBHOOK_URL: http://app:3000/webhooks/provider-a
+    depends_on:
+      app:
+        condition: service_healthy
+
+  # Runs only when asked: docker compose run --rm tests
+  tests:
+    <<: *shared
+    pull_policy: never
+    profiles: [tools]
+    command: ['npm', 'test']
+
+volumes:
+  app-data:
